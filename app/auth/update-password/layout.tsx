@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server";
+import { auth } from "@/lib/auth-utils";
 import { redirect } from "next/navigation";
 
 export default async function UpdatePasswordLayout({
@@ -6,20 +6,14 @@ export default async function UpdatePasswordLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = await createClient();
-  
-  // Check if user is authenticated
-  const { data: { user }, error } = await supabase.auth.getUser();
-  
+  // Check if user is authenticated using NextAuth
+  const session = await auth();
+
   // For update-password, user should be authenticated
   // If not authenticated, redirect to login
-  if (error || !user) {
+  if (!session?.user) {
     redirect("/auth/login");
   }
 
-  return (
-    <div className="min-h-screen bg-background">
-      {children}
-    </div>
-  );
-} 
+  return <div className="min-h-screen bg-background">{children}</div>;
+}

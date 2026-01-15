@@ -1,42 +1,55 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@/lib/auth-utils";
+import prisma from "@/lib/prisma";
 
 /**
  * GET - Fetch all groups for the authenticated user
  */
 export async function GET() {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await auth();
+
+    if (!session) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    // Get groups with member counts using the database function
-    const { data: groups, error: groupsError } = await supabase
-      .rpc('get_user_groups_with_counts', { user_uuid: user.id });
+    // Get groups where user is a member with member counts
+    const groups = await prisma.group.findMany({
+      where: {
+        members: {
+          some: {
+            userId: session.user.id,
+          },
+        },
+      },
+      include: {
+        _count: {
+          select: {
+            members: true,
+          },
+        },
+      },
+    });
 
-    if (groupsError) {
-      console.error('Error fetching groups:', groupsError);
-      return NextResponse.json(
-        { error: 'Failed to fetch groups', details: groupsError.message },
-        { status: 500 }
-      );
-    }
+    // Transform to match expected format
+    const formattedGroups = groups.map((group) => ({
+      id: group.id,
+      name: group.name,
+      description: group.description,
+      created_by: group.createdBy,
+      created_at: group.createdAt,
+      updated_at: group.updatedAt,
+      member_count: group._count.members,
+    }));
 
     return NextResponse.json({
       success: true,
-      groups: groups || [],
+      groups: formattedGroups,
     });
-
   } catch (error) {
-    console.error('Error in groups API:', error);
+    console.error("Error in groups API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
@@ -47,14 +60,10 @@ export async function GET() {
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await auth();
+
+    if (!session) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const body = await request.json();
@@ -63,59 +72,66 @@ export async function POST(request: NextRequest) {
     // Validate input
     if (!name || !name.trim()) {
       return NextResponse.json(
-        { error: 'Group name is required' },
+        { error: "Group name is required" },
         { status: 400 }
       );
     }
 
-    // Create the group
-    const { data: group, error: createError } = await supabase
-      .from('chat_groups')
-      .insert([{
-        owner_id: user.id,
+    // Create the group with Prisma
+    const group = await prisma.group.create({
+      data: {
+        id: `group_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
         name: name.trim(),
         description: description?.trim() || null,
-      }])
-      .select()
-      .single();
+        createdBy: session.user.id,
+        members: {
+          create: [
+            {
+              userId: session.user.id,
+              role: "admin",
+            },
+          ],
+        },
+      },
+      include: {
+        members: true,
+      },
+    });
 
-    if (createError) {
-      console.error('Error creating group:', createError);
-      return NextResponse.json(
-        { error: 'Failed to create group', details: createError.message },
-        { status: 500 }
-      );
-    }
-
-    // Add members if provided
+    // Add additional members if provided
     if (memberIds && Array.isArray(memberIds) && memberIds.length > 0) {
-      const members = memberIds.map(userId => ({
-        group_id: group.id,
-        user_id: userId,
-      }));
-
-      const { error: membersError } = await supabase
-        .from('group_members')
-        .insert(members);
-
-      if (membersError) {
-        console.error('Error adding members:', membersError);
+      try {
+        await prisma.groupMember.createMany({
+          data: memberIds.map((userId) => ({
+            groupId: group.id,
+            userId: userId,
+            role: "member",
+          })),
+          skipDuplicates: true,
+        });
+      } catch (membersError) {
+        console.error("Error adding members:", membersError);
         // Don't fail the entire request, just log the error
       }
     }
 
     return NextResponse.json({
       success: true,
-      message: 'Group created successfully',
-      group,
+      message: "Group created successfully",
+      group: {
+        id: group.id,
+        name: group.name,
+        description: group.description,
+        created_by: group.createdBy,
+        created_at: group.createdAt,
+        updated_at: group.updatedAt,
+      },
     });
-
   } catch (error) {
-    console.error('Error in create group API:', error);
+    console.error("Error in create group API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
 }
-

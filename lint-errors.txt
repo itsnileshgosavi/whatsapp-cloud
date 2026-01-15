@@ -1,0 +1,66 @@
+﻿
+> lint
+> next lint
+
+node.exe : 
+At C:\Program 
+Files\nodejs\npm.ps1:29 
+char:3
++   & $NODE_EXE $NPM_CLI_JS 
+$args
++   
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo           
+   : NotSpecified: (:String  
+  ) [], RemoteException
+    + FullyQualifiedErrorId  
+   : NativeCommandError
+ 
+./app/api/conversations/route
+.ts
+5:27  Error: 'request' is 
+defined but never used.  @typ
+escript-eslint/no-unused-vars
+
+./app/api/groups/[id]/message
+s/route.ts
+5:10  Error: 'Prisma' is 
+defined but never used.  @typ
+escript-eslint/no-unused-vars
+58:35  Error: Unexpected 
+any. Specify a different 
+type.  @typescript-eslint/no-
+explicit-any
+
+./app/api/webhook/[token]/rou
+te.ts
+435:15  Error: 'newMessage' 
+is assigned a value but 
+never used.  @typescript-esli
+nt/no-unused-vars
+
+./app/protected/page.tsx
+148:18  Error: Unexpected 
+any. Specify a different 
+type.  @typescript-eslint/no-
+explicit-any
+211:47  Error: Unexpected 
+any. Specify a different 
+type.  @typescript-eslint/no-
+explicit-any
+373:60  Error: Unexpected 
+any. Specify a different 
+type.  @typescript-eslint/no-
+explicit-any
+
+./components/chat/user-list.t
+sx
+22:10  Error: 'useRouter' is 
+defined but never used.  @typ
+escript-eslint/no-unused-vars
+
+info  - Need to disable some 
+ESLint rules? Learn more 
+here: https://nextjs.org/docs
+/app/api-reference/config/esl
+int#disabling-rules

@@ -4,10 +4,21 @@ import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ThemeSwitcher } from "@/components/theme-switcher";
-import { Search, MessageCircle, LogOut, Plus, Edit3, Check, X, Phone, FileText, Settings, Users } from "lucide-react";
+import {
+  Search,
+  MessageCircle,
+  LogOut,
+  Plus,
+  Edit3,
+  Check,
+  X,
+  Phone,
+  FileText,
+  Settings,
+  Users,
+} from "lucide-react";
 import { useState, useEffect } from "react";
-import { createClient } from "@/lib/supabase/client";
-import { useRouter } from "next/navigation";
+import { signOut } from "next-auth/react";
 import Link from "next/link";
 import { GroupsList } from "./groups-list";
 import { GroupManagementDialog } from "./group-management-dialog";
@@ -48,24 +59,28 @@ interface NewUserInput {
   customName: string;
 }
 
-export function UserList({ users, selectedUser, onUserSelect, currentUserId, onUsersUpdate, onBroadcastToGroup }: UserListProps) {
+export function UserList({
+  users,
+  selectedUser,
+  onUserSelect,
+  currentUserId,
+  onUsersUpdate,
+  onBroadcastToGroup,
+}: UserListProps) {
   const [searchTerm, setSearchTerm] = useState("");
   const [showNewChat, setShowNewChat] = useState(false);
   const [newUsers, setNewUsers] = useState<NewUserInput[]>([
-    { id: '1', phoneNumber: '', customName: '' }
+    { id: "1", phoneNumber: "", customName: "" },
   ]);
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState("");
   const [isCreatingChat, setIsCreatingChat] = useState(false);
   const [isUpdatingName, setIsUpdatingName] = useState(false);
-  
+
   // Groups state
   const [groups, setGroups] = useState<Group[]>([]);
   const [showGroupDialog, setShowGroupDialog] = useState(false);
   const [editingGroup, setEditingGroup] = useState<Group | null>(null);
-  
-  const supabase = createClient();
-  const router = useRouter();
 
   // Load groups on component mount
   useEffect(() => {
@@ -74,14 +89,14 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
 
   const loadGroups = async () => {
     try {
-      const response = await fetch('/api/groups');
+      const response = await fetch("/api/groups");
       const data = await response.json();
-      
+
       if (data.success && data.groups) {
         setGroups(data.groups);
       }
     } catch (error) {
-      console.error('Error loading groups:', error);
+      console.error("Error loading groups:", error);
     }
   };
 
@@ -105,14 +120,19 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
   const formatTime = (timestamp: string) => {
     const date = new Date(timestamp);
     const now = new Date();
-    const diffInHours = Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60);
-    
+    const diffInHours =
+      Math.abs(now.getTime() - date.getTime()) / (1000 * 60 * 60);
+
     if (diffInHours < 24) {
-      return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } else if (diffInHours < 168) { // 7 days
-      return date.toLocaleDateString([], { weekday: 'short' });
+      return date.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    } else if (diffInHours < 168) {
+      // 7 days
+      return date.toLocaleDateString([], { weekday: "short" });
     } else {
-      return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+      return date.toLocaleDateString([], { month: "short", day: "numeric" });
     }
   };
 
@@ -122,18 +142,18 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
     }
 
     // Handle media messages
-    if (user.last_message_type && user.last_message_type !== 'text') {
+    if (user.last_message_type && user.last_message_type !== "text") {
       const isFromCurrentUser = user.last_message_sender === currentUserId;
       const prefix = isFromCurrentUser ? "You: " : "";
-      
+
       switch (user.last_message_type) {
-        case 'image':
+        case "image":
           return `${prefix}📷 Photo`;
-        case 'video':
+        case "video":
           return `${prefix}🎥 Video`;
-        case 'audio':
+        case "audio":
           return `${prefix}🎵 Audio`;
-        case 'document':
+        case "document":
           return `${prefix}📄 Document`;
         default:
           return `${prefix}📎 Media`;
@@ -144,57 +164,66 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
     const message = user.last_message || "";
     const isFromCurrentUser = user.last_message_sender === currentUserId;
     const prefix = isFromCurrentUser ? "You: " : "";
-    
+
     return `${prefix}${message.length > 30 ? message.substring(0, 30) + "..." : message}`;
   };
 
   // Sort users by last message time (most recent first) and then by unread count
   const sortedUsers = users
-    .filter(user => user.id !== currentUserId)
+    .filter((user) => user.id !== currentUserId)
     .sort((a, b) => {
       // First, prioritize users with unread messages
       if ((a.unread_count || 0) > 0 && (b.unread_count || 0) === 0) return -1;
       if ((a.unread_count || 0) === 0 && (b.unread_count || 0) > 0) return 1;
-      
+
       // Then sort by last message time
       const aTime = new Date(a.last_message_time || a.last_active).getTime();
       const bTime = new Date(b.last_message_time || b.last_active).getTime();
       return bTime - aTime;
     });
 
-  const filteredUsers = sortedUsers.filter(user => {
+  const filteredUsers = sortedUsers.filter((user) => {
     const displayName = getDisplayName(user);
-    const searchableText = `${displayName} ${user.whatsapp_name || ''} ${user.id}`.toLowerCase();
+    const searchableText =
+      `${displayName} ${user.whatsapp_name || ""} ${user.id}`.toLowerCase();
     return searchableText.includes(searchTerm.toLowerCase());
   });
 
   const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push("/");
+    await signOut({ callbackUrl: "/" });
   };
 
   const handleAddUserInput = () => {
-    setNewUsers([...newUsers, { id: Date.now().toString(), phoneNumber: '', customName: '' }]);
+    setNewUsers([
+      ...newUsers,
+      { id: Date.now().toString(), phoneNumber: "", customName: "" },
+    ]);
   };
 
   const handleRemoveUserInput = (id: string) => {
     if (newUsers.length > 1) {
-      setNewUsers(newUsers.filter(user => user.id !== id));
+      setNewUsers(newUsers.filter((user) => user.id !== id));
     }
   };
 
-  const handleUpdateUserInput = (id: string, field: 'phoneNumber' | 'customName', value: string) => {
-    setNewUsers(newUsers.map(user => 
-      user.id === id ? { ...user, [field]: value } : user
-    ));
+  const handleUpdateUserInput = (
+    id: string,
+    field: "phoneNumber" | "customName",
+    value: string
+  ) => {
+    setNewUsers(
+      newUsers.map((user) =>
+        user.id === id ? { ...user, [field]: value } : user
+      )
+    );
   };
 
   const handleCreateNewChat = async () => {
     // Filter out empty entries
-    const validUsers = newUsers.filter(u => u.phoneNumber.trim());
-    
+    const validUsers = newUsers.filter((u) => u.phoneNumber.trim());
+
     if (validUsers.length === 0) {
-      alert('Please enter at least one phone number');
+      alert("Please enter at least one phone number");
       return;
     }
 
@@ -202,27 +231,29 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
     try {
       // Single user creation (backward compatible)
       if (validUsers.length === 1) {
-        const response = await fetch('/api/users/create-chat', {
-          method: 'POST',
+        const response = await fetch("/api/users/create-chat", {
+          method: "POST",
           headers: {
-            'Content-Type': 'application/json',
+            "Content-Type": "application/json",
           },
           body: JSON.stringify({
             phoneNumber: validUsers[0].phoneNumber.trim(),
-            customName: validUsers[0].customName.trim() || null
+            customName: validUsers[0].customName.trim() || null,
           }),
         });
 
         const result = await response.json();
 
         if (!response.ok) {
-          throw new Error(result.message || result.error || 'Failed to create chat');
+          throw new Error(
+            result.message || result.error || "Failed to create chat"
+          );
         }
 
-        console.log('Chat created successfully:', result);
-        
+        console.log("Chat created successfully:", result);
+
         // Reset form
-        setNewUsers([{ id: '1', phoneNumber: '', customName: '' }]);
+        setNewUsers([{ id: "1", phoneNumber: "", customName: "" }]);
         setShowNewChat(false);
 
         // Refresh users list
@@ -232,47 +263,48 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
 
         // Select the new/existing user
         onUserSelect(result.user);
-
       } else {
         // Bulk user creation
-        const response = await fetch('/api/users/create-chat', {
-          method: 'POST',
+        const response = await fetch("/api/users/create-chat", {
+          method: "POST",
           headers: {
-            'Content-Type': 'application/json',
+            "Content-Type": "application/json",
           },
           body: JSON.stringify({
-            users: validUsers.map(u => ({
+            users: validUsers.map((u) => ({
               phoneNumber: u.phoneNumber.trim(),
-              customName: u.customName.trim() || null
-            }))
+              customName: u.customName.trim() || null,
+            })),
           }),
         });
 
         const result = await response.json();
 
         if (!response.ok) {
-          throw new Error(result.error || 'Failed to create chats');
+          throw new Error(result.error || "Failed to create chats");
         }
 
-        console.log('Bulk chat creation result:', result.results);
-        
+        console.log("Bulk chat creation result:", result.results);
+
         // Show summary
         const successCount = result.results.successCount;
         const failedCount = result.results.failedCount;
-        
-        let message = `Successfully added ${successCount} user${successCount !== 1 ? 's' : ''}`;
-        
+
+        let message = `Successfully added ${successCount} user${successCount !== 1 ? "s" : ""}`;
+
         if (failedCount > 0) {
-          message += `\n\nFailed to add ${failedCount} user${failedCount !== 1 ? 's' : ''}:`;
-          result.results.failed.forEach((failure: { phoneNumber: string; error: string }) => {
-            message += `\n- ${failure.phoneNumber}: ${failure.error}`;
-          });
+          message += `\n\nFailed to add ${failedCount} user${failedCount !== 1 ? "s" : ""}:`;
+          result.results.failed.forEach(
+            (failure: { phoneNumber: string; error: string }) => {
+              message += `\n- ${failure.phoneNumber}: ${failure.error}`;
+            }
+          );
         }
-        
+
         alert(message);
-        
+
         // Reset form
-        setNewUsers([{ id: '1', phoneNumber: '', customName: '' }]);
+        setNewUsers([{ id: "1", phoneNumber: "", customName: "" }]);
         setShowNewChat(false);
 
         // Refresh users list
@@ -280,10 +312,11 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
           onUsersUpdate();
         }
       }
-
     } catch (error) {
-      console.error('Error creating chat:', error);
-      alert(`Failed to create chat: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      console.error("Error creating chat:", error);
+      alert(
+        `Failed to create chat: ${error instanceof Error ? error.message : "Unknown error"}`
+      );
     } finally {
       setIsCreatingChat(false);
     }
@@ -291,31 +324,33 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
 
   const handleStartEditName = (user: ChatUser) => {
     setEditingUserId(user.id);
-    setEditingName(user.custom_name || '');
+    setEditingName(user.custom_name || "");
   };
 
   const handleSaveEditName = async (userId: string) => {
     setIsUpdatingName(true);
     try {
-      const response = await fetch('/api/users/update-name', {
-        method: 'POST',
+      const response = await fetch("/api/users/update-name", {
+        method: "POST",
         headers: {
-          'Content-Type': 'application/json',
+          "Content-Type": "application/json",
         },
         body: JSON.stringify({
           userId,
-          customName: editingName.trim() || null
+          customName: editingName.trim() || null,
         }),
       });
 
       const result = await response.json();
 
       if (!response.ok) {
-        throw new Error(result.message || result.error || 'Failed to update name');
+        throw new Error(
+          result.message || result.error || "Failed to update name"
+        );
       }
 
-      console.log('Name updated successfully:', result);
-      
+      console.log("Name updated successfully:", result);
+
       // Reset editing state
       setEditingUserId(null);
       setEditingName("");
@@ -324,10 +359,11 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
       if (onUsersUpdate) {
         onUsersUpdate();
       }
-
     } catch (error) {
-      console.error('Error updating name:', error);
-      alert(`Failed to update name: ${error instanceof Error ? error.message : 'Unknown error'}`);
+      console.error("Error updating name:", error);
+      alert(
+        `Failed to update name: ${error instanceof Error ? error.message : "Unknown error"}`
+      );
     } finally {
       setIsUpdatingName(false);
     }
@@ -352,7 +388,7 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
   const handleDeleteGroup = async (groupId: string) => {
     try {
       const response = await fetch(`/api/groups/${groupId}`, {
-        method: 'DELETE',
+        method: "DELETE",
       });
 
       if (response.ok) {
@@ -361,10 +397,10 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
           onUsersUpdate();
         }
       } else {
-        console.error('Failed to delete group');
+        console.error("Failed to delete group");
       }
     } catch (error) {
-      console.error('Error deleting group:', error);
+      console.error("Error deleting group:", error);
     }
   };
 
@@ -376,14 +412,14 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
   };
 
   const handleBroadcastToGroup = (groupId: string) => {
-    const group = groups.find(g => g.id === groupId);
+    const group = groups.find((g) => g.id === groupId);
     if (group && onBroadcastToGroup) {
       onBroadcastToGroup(groupId, group.name);
     }
   };
 
   const handleSelectMemberFromGroup = (userId: string) => {
-    const user = users.find(u => u.id === userId);
+    const user = users.find((u) => u.id === userId);
     if (user) {
       onUserSelect(user);
     }
@@ -456,24 +492,29 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
         <div className="p-4 border-b border-border bg-muted/50 max-h-[400px] overflow-y-auto">
           <div className="space-y-3">
             <div className="flex items-center justify-between">
-              <h3 className="font-medium">Add User{newUsers.length > 1 ? 's' : ''}</h3>
+              <h3 className="font-medium">
+                Add User{newUsers.length > 1 ? "s" : ""}
+              </h3>
               <Button
                 variant="ghost"
                 size="sm"
                 onClick={() => {
                   setShowNewChat(false);
-                  setNewUsers([{ id: '1', phoneNumber: '', customName: '' }]);
+                  setNewUsers([{ id: "1", phoneNumber: "", customName: "" }]);
                 }}
                 className="p-1 h-6 w-6"
               >
                 <X className="h-4 w-4" />
               </Button>
             </div>
-            
+
             {/* User Inputs */}
             <div className="space-y-3">
               {newUsers.map((user, index) => (
-                <div key={user.id} className="space-y-2 p-3 border border-border rounded-lg bg-background">
+                <div
+                  key={user.id}
+                  className="space-y-2 p-3 border border-border rounded-lg bg-background"
+                >
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-medium text-muted-foreground">
                       User {index + 1}
@@ -496,7 +537,13 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                     <Input
                       placeholder="Phone number (e.g., 918097296453)"
                       value={user.phoneNumber}
-                      onChange={(e) => handleUpdateUserInput(user.id, 'phoneNumber', e.target.value)}
+                      onChange={(e) =>
+                        handleUpdateUserInput(
+                          user.id,
+                          "phoneNumber",
+                          e.target.value
+                        )
+                      }
                       className="text-sm"
                       disabled={isCreatingChat}
                     />
@@ -506,7 +553,13 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                     <Input
                       placeholder="Name (optional)"
                       value={user.customName}
-                      onChange={(e) => handleUpdateUserInput(user.id, 'customName', e.target.value)}
+                      onChange={(e) =>
+                        handleUpdateUserInput(
+                          user.id,
+                          "customName",
+                          e.target.value
+                        )
+                      }
                       className="text-sm"
                       disabled={isCreatingChat}
                     />
@@ -533,17 +586,21 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
             <div className="flex gap-2 pt-2">
               <Button
                 onClick={handleCreateNewChat}
-                disabled={isCreatingChat || newUsers.every(u => !u.phoneNumber.trim())}
+                disabled={
+                  isCreatingChat || newUsers.every((u) => !u.phoneNumber.trim())
+                }
                 className="flex-1 bg-green-600 hover:bg-green-700 text-white"
                 size="sm"
               >
-                {isCreatingChat ? "Adding..." : `Add User${newUsers.filter(u => u.phoneNumber.trim()).length > 1 ? 's' : ''}`}
+                {isCreatingChat
+                  ? "Adding..."
+                  : `Add User${newUsers.filter((u) => u.phoneNumber.trim()).length > 1 ? "s" : ""}`}
               </Button>
               <Button
                 variant="outline"
                 onClick={() => {
                   setShowNewChat(false);
-                  setNewUsers([{ id: '1', phoneNumber: '', customName: '' }]);
+                  setNewUsers([{ id: "1", phoneNumber: "", customName: "" }]);
                 }}
                 disabled={isCreatingChat}
                 size="sm"
@@ -551,10 +608,14 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                 Cancel
               </Button>
             </div>
-            
+
             {/* Helper Text */}
             <p className="text-xs text-muted-foreground text-center">
-              {newUsers.filter(u => u.phoneNumber.trim()).length} user{newUsers.filter(u => u.phoneNumber.trim()).length !== 1 ? 's' : ''} to add
+              {newUsers.filter((u) => u.phoneNumber.trim()).length} user
+              {newUsers.filter((u) => u.phoneNumber.trim()).length !== 1
+                ? "s"
+                : ""}{" "}
+              to add
               {newUsers.length < 20 && ` • Max 20 at once`}
             </p>
           </div>
@@ -621,8 +682,11 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                     {getDisplayName(user).charAt(0).toUpperCase()}
                   </AvatarFallback>
                 </Avatar>
-                
-                <div className="flex-1 min-w-0" onClick={() => onUserSelect(user)}>
+
+                <div
+                  className="flex-1 min-w-0"
+                  onClick={() => onUserSelect(user)}
+                >
                   <div className="flex items-center justify-between">
                     <div className="flex-1 min-w-0">
                       {editingUserId === user.id ? (
@@ -634,9 +698,9 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                             placeholder="Enter name"
                             disabled={isUpdatingName}
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') {
+                              if (e.key === "Enter") {
                                 handleSaveEditName(user.id);
-                              } else if (e.key === 'Escape') {
+                              } else if (e.key === "Escape") {
                                 handleCancelEditName();
                               }
                             }}
@@ -663,9 +727,13 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                         </div>
                       ) : (
                         <div className="flex items-center gap-2">
-                          <h3 className={`font-medium truncate ${
-                            (user.unread_count || 0) > 0 ? "font-semibold" : ""
-                          }`}>
+                          <h3
+                            className={`font-medium truncate ${
+                              (user.unread_count || 0) > 0
+                                ? "font-semibold"
+                                : ""
+                            }`}
+                          >
                             {getDisplayName(user)}
                           </h3>
                           <Button
@@ -682,7 +750,7 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                           </Button>
                         </div>
                       )}
-                      
+
                       {/* Secondary name display */}
                       {getSecondaryName(user) && (
                         <p className="text-xs text-muted-foreground truncate flex items-center gap-1">
@@ -697,22 +765,26 @@ export function UserList({ users, selectedUser, onUserSelect, currentUserId, onU
                         </p>
                       )}
                     </div>
-                    
+
                     <div className="flex items-center gap-2 ml-2">
                       <span className="text-xs text-muted-foreground">
                         {formatTime(user.last_message_time || user.last_active)}
                       </span>
                       {(user.unread_count || 0) > 0 && (
                         <div className="bg-green-600 text-white text-xs rounded-full h-5 w-5 flex items-center justify-center font-medium shadow-md animate-scale-in">
-                          {user.unread_count! > 99 ? '99+' : user.unread_count}
+                          {user.unread_count! > 99 ? "99+" : user.unread_count}
                         </div>
                       )}
                     </div>
                   </div>
-                  
-                  <p className={`text-sm text-muted-foreground truncate mt-1 ${
-                    (user.unread_count || 0) > 0 ? "font-medium text-foreground" : ""
-                  }`}>
+
+                  <p
+                    className={`text-sm text-muted-foreground truncate mt-1 ${
+                      (user.unread_count || 0) > 0
+                        ? "font-medium text-foreground"
+                        : ""
+                    }`}
+                  >
                     {getMessagePreview(user)}
                   </p>
                 </div>

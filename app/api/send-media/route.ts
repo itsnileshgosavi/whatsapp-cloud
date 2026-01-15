@@ -1,8 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { uploadFileToS3, isWhatsAppSupportedFileType } from '@/lib/aws-s3';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { uploadFileToS3, isWhatsAppSupportedFileType } from "@/lib/aws-s3";
 
-export const runtime = 'nodejs';
+export const runtime = "nodejs";
 
 interface MediaUploadResult {
   id: string;
@@ -20,23 +22,25 @@ async function uploadMediaToWhatsApp(
 ): Promise<MediaUploadResult | null> {
   try {
     if (!accessToken || !phoneNumberId) {
-      console.error('WhatsApp API credentials not provided');
+      console.error("WhatsApp API credentials not provided");
       return null;
     }
 
-    console.log(`Uploading to WhatsApp: ${file.name} (${file.type}, ${file.size} bytes)`);
+    console.log(
+      `Uploading to WhatsApp: ${file.name} (${file.type}, ${file.size} bytes)`
+    );
 
     const formData = new FormData();
-    formData.append('file', file);
-    formData.append('type', file.type);
-    formData.append('messaging_product', 'whatsapp');
+    formData.append("file", file);
+    formData.append("type", file.type);
+    formData.append("messaging_product", "whatsapp");
 
     const uploadResponse = await fetch(
       `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/media`,
       {
-        method: 'POST',
+        method: "POST",
         headers: {
-          'Authorization': `Bearer ${accessToken}`,
+          Authorization: `Bearer ${accessToken}`,
         },
         body: formData,
       }
@@ -44,22 +48,22 @@ async function uploadMediaToWhatsApp(
 
     if (!uploadResponse.ok) {
       const errorText = await uploadResponse.text();
-      console.error('WhatsApp media upload failed:', {
+      console.error("WhatsApp media upload failed:", {
         status: uploadResponse.status,
         statusText: uploadResponse.statusText,
         error: errorText,
         fileName: file.name,
         fileType: file.type,
-        fileSize: file.size
+        fileSize: file.size,
       });
       return null;
     }
 
     const result = await uploadResponse.json();
-    console.log('Media uploaded to WhatsApp successfully:', {
+    console.log("Media uploaded to WhatsApp successfully:", {
       mediaId: result.id,
       fileName: file.name,
-      fileType: file.type
+      fileType: file.type,
     });
 
     return {
@@ -67,11 +71,11 @@ async function uploadMediaToWhatsApp(
       url: `https://graph.facebook.com/${apiVersion}/${result.id}`,
     };
   } catch (error) {
-    console.error('Error uploading media to WhatsApp:', {
-      error: error instanceof Error ? error.message : 'Unknown error',
+    console.error("Error uploading media to WhatsApp:", {
+      error: error instanceof Error ? error.message : "Unknown error",
       fileName: file.name,
       fileType: file.type,
-      fileSize: file.size
+      fileSize: file.size,
     });
     return null;
   }
@@ -101,31 +105,31 @@ async function sendMediaMessage(
       audio?: { id: string };
       document?: { id: string; filename?: string };
     } = {
-      messaging_product: 'whatsapp',
+      messaging_product: "whatsapp",
       to: to,
       type: mediaType,
     };
 
     // Configure message based on media type
     switch (mediaType) {
-      case 'image':
+      case "image":
         messageData.image = {
           id: mediaId,
           ...(caption && { caption }),
         };
         break;
-      case 'video':
+      case "video":
         messageData.video = {
           id: mediaId,
           ...(caption && { caption }),
         };
         break;
-      case 'audio':
+      case "audio":
         messageData.audio = {
           id: mediaId,
         };
         break;
-      case 'document':
+      case "document":
         messageData.document = {
           id: mediaId,
         };
@@ -135,23 +139,23 @@ async function sendMediaMessage(
     }
 
     const response = await fetch(whatsappApiUrl, {
-      method: 'POST',
+      method: "POST",
       headers: {
-        'Authorization': `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
       },
       body: JSON.stringify(messageData),
     });
 
     if (!response.ok) {
       const errorText = await response.text();
-      console.error('WhatsApp message send failed:', errorText);
+      console.error("WhatsApp message send failed:", errorText);
       throw new Error(`Failed to send message: ${errorText}`);
     }
 
     return await response.json();
   } catch (error) {
-    console.error('Error sending media message:', error);
+    console.error("Error sending media message:", error);
     throw error;
   }
 }
@@ -160,10 +164,10 @@ async function sendMediaMessage(
  * Get WhatsApp media type from file MIME type
  */
 function getWhatsAppMediaType(mimeType: string): string {
-  if (mimeType.startsWith('image/')) return 'image';
-  if (mimeType.startsWith('video/')) return 'video';
-  if (mimeType.startsWith('audio/')) return 'audio';
-  return 'document';
+  if (mimeType.startsWith("image/")) return "image";
+  if (mimeType.startsWith("video/")) return "video";
+  if (mimeType.startsWith("audio/")) return "audio";
+  return "document";
 }
 
 /**
@@ -172,71 +176,93 @@ function getWhatsAppMediaType(mimeType: string): string {
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    
+    const session = await getServerSession(authOptions);
+
     // Verify user authentication
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      console.error('Authentication error:', authError);
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    if (!session?.user) {
+      console.error("Authentication error: No session");
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     // Parse form data
     const formData = await request.formData();
-    const to = formData.get('to') as string;
-    const files = formData.getAll('files') as File[];
-    const captions = formData.getAll('captions') as string[];
+    const to = formData.get("to") as string;
+    const files = formData.getAll("files") as File[];
+    const captions = formData.getAll("captions") as string[];
 
     // Validate required parameters
     if (!to || files.length === 0) {
-      console.error('Missing required parameters:', { to: !!to, filesCount: files.length });
+      console.error("Missing required parameters:", {
+        to: !!to,
+        filesCount: files.length,
+      });
       return NextResponse.json(
-        { error: 'Missing required parameters: to, files' },
+        { error: "Missing required parameters: to, files" },
         { status: 400 }
       );
     }
 
     // Get user's WhatsApp API credentials
-    const { data: settings, error: settingsError } = await supabase
-      .from('user_settings')
-      .select('access_token, phone_number_id, api_version, access_token_added')
-      .eq('id', user.id)
-      .single();
+    const settings = await prisma.userSettings.findUnique({
+      where: { id: session.user.id },
+      select: {
+        accessToken: true,
+        phoneNumberId: true,
+        apiVersion: true,
+        accessTokenAdded: true,
+      },
+    });
 
-    if (settingsError || !settings) {
-      console.error('User settings not found:', settingsError);
+    if (!settings) {
+      console.error("User settings not found");
       return NextResponse.json(
-        { error: 'WhatsApp credentials not configured. Please complete setup.' },
+        {
+          error: "WhatsApp credentials not configured. Please complete setup.",
+        },
         { status: 400 }
       );
     }
 
-    if (!settings.access_token_added || !settings.access_token || !settings.phone_number_id) {
-      console.error('WhatsApp API credentials not configured for user:', user.id);
+    if (
+      !settings.accessTokenAdded ||
+      !settings.accessToken ||
+      !settings.phoneNumberId
+    ) {
+      console.error(
+        "WhatsApp API credentials not configured for user:",
+        session.user.id
+      );
       return NextResponse.json(
-        { error: 'WhatsApp Access Token not configured. Please complete setup.' },
+        {
+          error: "WhatsApp Access Token not configured. Please complete setup.",
+        },
         { status: 400 }
       );
     }
 
-    const accessToken = settings.access_token;
-    const phoneNumberId = settings.phone_number_id;
-    const apiVersion = settings.api_version || 'v23.0';
+    const accessToken = settings.accessToken;
+    const phoneNumberId = settings.phoneNumberId;
+    const apiVersion = settings.apiVersion || "v23.0";
 
     // Validate file types before processing
-    const unsupportedFiles = files.filter(file => !isWhatsAppSupportedFileType(file.type));
+    const unsupportedFiles = files.filter(
+      (file) => !isWhatsAppSupportedFileType(file.type)
+    );
     if (unsupportedFiles.length > 0) {
-      console.error('Unsupported file types detected:', unsupportedFiles.map(f => ({ name: f.name, type: f.type })));
+      console.error(
+        "Unsupported file types detected:",
+        unsupportedFiles.map((f) => ({ name: f.name, type: f.type }))
+      );
       return new NextResponse(
-        JSON.stringify({ 
-          error: 'Unsupported file types', 
-          message: `WhatsApp does not support the following file types: ${unsupportedFiles.map(f => f.type).join(', ')}`,
-          unsupportedFiles: unsupportedFiles.map(f => ({ name: f.name, type: f.type }))
-        }), 
-        { status: 400, headers: { 'Content-Type': 'application/json' } }
+        JSON.stringify({
+          error: "Unsupported file types",
+          message: `WhatsApp does not support the following file types: ${unsupportedFiles.map((f) => f.type).join(", ")}`,
+          unsupportedFiles: unsupportedFiles.map((f) => ({
+            name: f.name,
+            type: f.type,
+          })),
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } }
       );
     }
 
@@ -246,15 +272,22 @@ export async function POST(request: NextRequest) {
     // Process each file
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
-      const caption = captions[i] || '';
+      const caption = captions[i] || "";
 
-      console.log(`Processing file ${i + 1}/${files.length}: ${file.name} (${file.type}, ${file.size} bytes)`);
+      console.log(
+        `Processing file ${i + 1}/${files.length}: ${file.name} (${file.type}, ${file.size} bytes)`
+      );
 
       try {
         // Upload media to WhatsApp using user-specific credentials
-        const mediaUpload = await uploadMediaToWhatsApp(file, accessToken, phoneNumberId, apiVersion);
+        const mediaUpload = await uploadMediaToWhatsApp(
+          file,
+          accessToken,
+          phoneNumberId,
+          apiVersion
+        );
         if (!mediaUpload) {
-          throw new Error('Failed to upload media to WhatsApp');
+          throw new Error("Failed to upload media to WhatsApp");
         }
 
         // Determine media type
@@ -262,12 +295,12 @@ export async function POST(request: NextRequest) {
 
         // Send media message using user-specific credentials
         const messageResponse = await sendMediaMessage(
-          to, 
-          mediaUpload.id, 
-          mediaType, 
-          accessToken, 
-          phoneNumberId, 
-          apiVersion, 
+          to,
+          mediaUpload.id,
+          mediaType,
+          accessToken,
+          phoneNumberId,
+          apiVersion,
           caption
         );
         const messageId = messageResponse.messages?.[0]?.id;
@@ -276,40 +309,38 @@ export async function POST(request: NextRequest) {
 
         // Upload to S3 for our records
         const mediaIdForS3 = `upload_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-        const s3Url = await uploadFileToS3(file, user.id, mediaIdForS3);
+        const s3Url = await uploadFileToS3(file, session.user.id, mediaIdForS3);
 
         // Store in database
-        const messageObject = {
-          id: messageId || `outgoing_media_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-          sender_id: to, // Recipient phone number (sender in DB)
-          receiver_id: user.id, // Current authenticated user (receiver in DB)
-          content: caption || `[${mediaType.charAt(0).toUpperCase() + mediaType.slice(1)}]`,
-          timestamp: timestamp,
-          is_sent_by_me: true,
-          is_read: true, // Outgoing messages are already "read" by the sender
-          message_type: mediaType,
-          media_data: JSON.stringify({
-            type: mediaType,
-            id: mediaIdForS3,
-            mime_type: file.type,
-            filename: file.name,
-            caption: caption,
-            media_url: s3Url,
-            s3_uploaded: !!s3Url,
-            upload_timestamp: timestamp,
-            whatsapp_media_id: mediaUpload.id,
-          }),
-        };
+        await prisma.message.create({
+          data: {
+            id:
+              messageId ||
+              `outgoing_media_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+            senderId: to, // Recipient phone number (sender in DB)
+            receiverId: session.user.id, // Current authenticated user (receiver in DB)
+            content:
+              caption ||
+              `[${mediaType.charAt(0).toUpperCase() + mediaType.slice(1)}]`,
+            timestamp: new Date(timestamp),
+            isSentByMe: true,
+            isRead: true, // Outgoing messages are already "read" by the sender
+            messageType: mediaType,
+            mediaData: {
+              type: mediaType,
+              id: mediaIdForS3,
+              mime_type: file.type,
+              filename: file.name,
+              caption: caption,
+              media_url: s3Url,
+              s3_uploaded: !!s3Url,
+              upload_timestamp: timestamp,
+              whatsapp_media_id: mediaUpload.id,
+            },
+          },
+        });
 
-        const { error: dbError } = await supabase
-          .from('messages')
-          .insert([messageObject]);
-
-        if (dbError) {
-          console.error('Error storing message in database:', dbError);
-        } else {
-          console.log('Message stored successfully in database:', messageObject.id);
-        }
+        console.log("Message stored successfully in database");
 
         results.push({
           success: true,
@@ -318,13 +349,12 @@ export async function POST(request: NextRequest) {
           mediaType: mediaType,
           s3Uploaded: !!s3Url,
         });
-
       } catch (error) {
         console.error(`Error processing file ${file.name}:`, error);
         results.push({
           success: false,
           filename: file.name,
-          error: error instanceof Error ? error.message : 'Unknown error',
+          error: error instanceof Error ? error.message : "Unknown error",
         });
       }
     }
@@ -334,8 +364,8 @@ export async function POST(request: NextRequest) {
     // or by other parts of the application where the user context is clearer
 
     // Return results
-    const successCount = results.filter(r => r.success).length;
-    const failureCount = results.filter(r => !r.success).length;
+    const successCount = results.filter((r) => r.success).length;
+    const failureCount = results.filter((r) => !r.success).length;
 
     return NextResponse.json({
       success: failureCount === 0,
@@ -345,14 +375,13 @@ export async function POST(request: NextRequest) {
       results,
       timestamp,
     });
-
   } catch (error) {
-    console.error('Error in send-media API:', error);
+    console.error("Error in send-media API:", error);
     return NextResponse.json(
-      { 
-        error: 'Internal server error', 
-        message: error instanceof Error ? error.message : 'Unknown error' 
-      }, 
+      {
+        error: "Internal server error",
+        message: error instanceof Error ? error.message : "Unknown error",
+      },
       { status: 500 }
     );
   }
@@ -363,39 +392,37 @@ export async function POST(request: NextRequest) {
  */
 export async function GET() {
   try {
-    const supabase = await createClient();
-    
+    const session = await getServerSession(authOptions);
+
     // Verify user authentication
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     // Get user's WhatsApp API credentials
-    const { data: settings } = await supabase
-      .from('user_settings')
-      .select('access_token_added, api_version')
-      .eq('id', user.id)
-      .single();
+    const settings = await prisma.userSettings.findUnique({
+      where: { id: session.user.id },
+      select: {
+        accessTokenAdded: true,
+        apiVersion: true,
+      },
+    });
 
-    const isConfigured = settings?.access_token_added || false;
-    const apiVersion = settings?.api_version || 'v23.0';
-    
+    const isConfigured = settings?.accessTokenAdded || false;
+    const apiVersion = settings?.apiVersion || "v23.0";
+
     return NextResponse.json({
-      status: 'WhatsApp Send Media API',
+      status: "WhatsApp Send Media API",
       configured: isConfigured,
       version: apiVersion,
-      timestamp: new Date().toISOString()
+      timestamp: new Date().toISOString(),
     });
   } catch {
     return NextResponse.json({
-      status: 'WhatsApp Send Media API',
+      status: "WhatsApp Send Media API",
       configured: false,
-      error: 'Failed to check configuration',
-      timestamp: new Date().toISOString()
+      error: "Failed to check configuration",
+      timestamp: new Date().toISOString(),
     });
   }
-} 
+}

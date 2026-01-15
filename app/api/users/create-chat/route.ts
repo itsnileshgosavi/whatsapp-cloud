@@ -1,5 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 
 /**
  * POST handler to create or get chat(s) with phone number(s)
@@ -7,13 +9,11 @@ import { createClient } from '@/lib/supabase/server';
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    
     // Verify user authentication
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      console.error('Authentication error:', authError);
-      return new NextResponse('Unauthorized', { status: 401 });
+    const session = await getServerSession(authOptions);
+    if (!session?.user) {
+      console.error("Authentication error: No session");
+      return new NextResponse("Unauthorized", { status: 401 });
     }
 
     // Parse request body - support both single and bulk creation
@@ -22,24 +22,23 @@ export async function POST(request: NextRequest) {
 
     // Handle bulk user creation
     if (users && Array.isArray(users)) {
-      return handleBulkUserCreation(supabase, user, users);
+      return handleBulkUserCreation(session.user.id, users);
     }
 
     // Handle single user creation (legacy support)
     if (!phoneNumber) {
-      return new NextResponse('Missing phoneNumber parameter', { status: 400 });
+      return new NextResponse("Missing phoneNumber parameter", { status: 400 });
     }
 
-    return handleSingleUserCreation(supabase, user, phoneNumber, customName);
-
+    return handleSingleUserCreation(session.user.id, phoneNumber, customName);
   } catch (error) {
-    console.error('Error in create-chat API:', error);
+    console.error("Error in create-chat API:", error);
     return new NextResponse(
-      JSON.stringify({ 
-        error: 'Internal server error', 
-        message: error instanceof Error ? error.message : 'Unknown error' 
-      }), 
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: "Internal server error",
+        message: error instanceof Error ? error.message : "Unknown error",
+      }),
+      { status: 500, headers: { "Content-Type": "application/json" } }
     );
   }
 }
@@ -48,90 +47,109 @@ export async function POST(request: NextRequest) {
  * Handle single user creation
  */
 async function handleSingleUserCreation(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  user: { id: string; email?: string },
+  currentUserId: string,
   phoneNumber: string,
   customName?: string
 ) {
   // Clean and validate phone number - match WhatsApp format (without + prefix)
-  const cleanPhoneNumber = phoneNumber.replace(/\s+/g, '').replace(/[^\d]/g, '');
-  
+  const cleanPhoneNumber = phoneNumber
+    .replace(/\s+/g, "")
+    .replace(/[^\d]/g, "");
+
   // Validate phone number format
   const phoneRegex = /^\d{10,15}$/;
   if (!phoneRegex.test(cleanPhoneNumber)) {
     return new NextResponse(
-      JSON.stringify({ 
-        error: 'Invalid phone number format', 
-        message: 'Phone number must contain 10-15 digits (e.g., 918097296453)' 
-      }), 
-      { status: 400, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: "Invalid phone number format",
+        message: "Phone number must contain 10-15 digits (e.g., 918097296453)",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
   // Check if trying to chat with own number
-  const userIdWithoutPlus = user.id.replace(/^\+/, '');
-  if (cleanPhoneNumber === user.id || cleanPhoneNumber === userIdWithoutPlus) {
+  const userIdWithoutPlus = currentUserId.replace(/^\\+/, "");
+  if (
+    cleanPhoneNumber === currentUserId ||
+    cleanPhoneNumber === userIdWithoutPlus
+  ) {
     return new NextResponse(
-      JSON.stringify({ 
-        error: 'Cannot create chat with yourself' 
-      }), 
-      { status: 400, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: "Cannot create chat with yourself",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
   // Validate custom name length
   if (customName && customName.length > 100) {
     return new NextResponse(
-      JSON.stringify({ 
-        error: 'Custom name too long', 
-        message: 'Custom name must be 100 characters or less' 
-      }), 
-      { status: 400, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: "Custom name too long",
+        message: "Custom name must be 100 characters or less",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
-  console.log(`Creating/getting chat with ${cleanPhoneNumber}, custom name: "${customName}"`);
+  console.log(
+    `Creating/getting chat with ${cleanPhoneNumber}, custom name: "${customName}"`
+  );
 
-  // Call the database function to create or get user
-  const { data, error } = await supabase.rpc('create_or_get_user', {
-    phone_number: cleanPhoneNumber,
-    user_name: customName || null
+  // Create or get user using Prisma
+  const existingUser = await prisma.user.findUnique({
+    where: { id: cleanPhoneNumber },
   });
 
-  if (error) {
-    console.error('Error creating/getting user:', error);
-    return new NextResponse(
-      JSON.stringify({ error: 'Failed to create chat', details: error.message }), 
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    );
-  }
+  const isNew = !existingUser;
 
-  if (!data || data.length === 0) {
-    return new NextResponse(
-      JSON.stringify({ error: 'Failed to create or retrieve user' }), 
-      { status: 500, headers: { 'Content-Type': 'application/json' } }
-    );
-  }
+  const userData = await prisma.user.upsert({
+    where: { id: cleanPhoneNumber },
+    update: {
+      customName: customName || undefined,
+      updatedAt: new Date(),
+    },
+    create: {
+      id: cleanPhoneNumber,
+      name: customName || cleanPhoneNumber,
+      customName: customName || null,
+      lastActive: new Date(),
+    },
+    select: {
+      id: true,
+      name: true,
+      customName: true,
+      whatsappName: true,
+      lastActive: true,
+    },
+  });
 
-  const userData = data[0];
-  console.log(`Successfully ${userData.is_new ? 'created' : 'retrieved'} user:`, userData);
+  console.log(
+    `Successfully ${isNew ? "created" : "retrieved"} user:`,
+    userData
+  );
 
   return NextResponse.json({
     success: true,
     user: {
       id: userData.id,
-      name: userData.custom_name || userData.whatsapp_name || userData.name || userData.id,
-      custom_name: userData.custom_name,
-      whatsapp_name: userData.whatsapp_name,
-      last_active: userData.last_active,
+      name:
+        userData.customName ||
+        userData.whatsappName ||
+        userData.name ||
+        userData.id,
+      custom_name: userData.customName,
+      whatsapp_name: userData.whatsappName,
+      last_active: userData.lastActive,
       unread_count: 0,
-      last_message: '',
-      last_message_time: userData.last_active,
-      last_message_type: 'text',
-      last_message_sender: ''
+      last_message: "",
+      last_message_time: userData.lastActive,
+      last_message_type: "text",
+      last_message_sender: "",
     },
-    isNew: userData.is_new,
-    timestamp: new Date().toISOString()
+    isNew,
+    timestamp: new Date().toISOString(),
   });
 }
 
@@ -139,35 +157,45 @@ async function handleSingleUserCreation(
  * Handle bulk user creation
  */
 async function handleBulkUserCreation(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  user: { id: string; email?: string },
+  currentUserId: string,
   users: Array<{ phoneNumber: string; customName?: string }>
 ) {
   if (!Array.isArray(users) || users.length === 0) {
     return new NextResponse(
-      JSON.stringify({ error: 'Users array is required and must not be empty' }), 
-      { status: 400, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({
+        error: "Users array is required and must not be empty",
+      }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
   if (users.length > 50) {
     return new NextResponse(
-      JSON.stringify({ error: 'Cannot create more than 50 users at once' }), 
-      { status: 400, headers: { 'Content-Type': 'application/json' } }
+      JSON.stringify({ error: "Cannot create more than 50 users at once" }),
+      { status: 400, headers: { "Content-Type": "application/json" } }
     );
   }
 
   console.log(`Bulk creating ${users.length} users`);
 
   const results = {
-    success: [] as Array<{ phoneNumber: string; customName?: string; user: unknown; isNew?: boolean }>,
-    failed: [] as Array<{ phoneNumber: string; customName?: string; error: string }>,
+    success: [] as Array<{
+      phoneNumber: string;
+      customName?: string;
+      user: unknown;
+      isNew?: boolean;
+    }>,
+    failed: [] as Array<{
+      phoneNumber: string;
+      customName?: string;
+      error: string;
+    }>,
     totalRequested: users.length,
     successCount: 0,
-    failedCount: 0
+    failedCount: 0,
   };
 
-  const userIdWithoutPlus = user.id.replace(/^\+/, '');
+  const userIdWithoutPlus = currentUserId.replace(/^\+/, "");
 
   // Process each user
   for (const userInput of users) {
@@ -176,35 +204,40 @@ async function handleBulkUserCreation(
 
       if (!phoneNumber || !phoneNumber.trim()) {
         results.failed.push({
-          phoneNumber: phoneNumber || 'empty',
+          phoneNumber: phoneNumber || "empty",
           customName,
-          error: 'Phone number is required'
+          error: "Phone number is required",
         });
         results.failedCount++;
         continue;
       }
 
       // Clean and validate phone number
-      const cleanPhoneNumber = phoneNumber.replace(/\s+/g, '').replace(/[^\d]/g, '');
-      
+      const cleanPhoneNumber = phoneNumber
+        .replace(/\s+/g, "")
+        .replace(/[^\d]/g, "");
+
       // Validate phone number format
       const phoneRegex = /^\d{10,15}$/;
       if (!phoneRegex.test(cleanPhoneNumber)) {
         results.failed.push({
           phoneNumber,
           customName,
-          error: 'Invalid phone number format (must be 10-15 digits)'
+          error: "Invalid phone number format (must be 10-15 digits)",
         });
         results.failedCount++;
         continue;
       }
 
       // Check if trying to chat with own number
-      if (cleanPhoneNumber === user.id || cleanPhoneNumber === userIdWithoutPlus) {
+      if (
+        cleanPhoneNumber === currentUserId ||
+        cleanPhoneNumber === userIdWithoutPlus
+      ) {
         results.failed.push({
           phoneNumber,
           customName,
-          error: 'Cannot create chat with yourself'
+          error: "Cannot create chat with yourself",
         });
         results.failedCount++;
         continue;
@@ -215,76 +248,81 @@ async function handleBulkUserCreation(
         results.failed.push({
           phoneNumber,
           customName,
-          error: 'Custom name too long (max 100 characters)'
+          error: "Custom name too long (max 100 characters)",
         });
         results.failedCount++;
         continue;
       }
 
-      // Call the database function to create or get user
-      const { data, error } = await supabase.rpc('create_or_get_user', {
-        phone_number: cleanPhoneNumber,
-        user_name: customName || null
+      // Create or get user using Prisma
+      const existingUser = await prisma.user.findUnique({
+        where: { id: cleanPhoneNumber },
       });
 
-      if (error) {
-        console.error(`Error creating user ${cleanPhoneNumber}:`, error);
-        results.failed.push({
-          phoneNumber,
-          customName,
-          error: error.message || 'Database error'
-        });
-        results.failedCount++;
-        continue;
-      }
+      const isNew = !existingUser;
 
-      if (!data || data.length === 0) {
-        results.failed.push({
-          phoneNumber,
-          customName,
-          error: 'Failed to create or retrieve user'
-        });
-        results.failedCount++;
-        continue;
-      }
+      const userData = await prisma.user.upsert({
+        where: { id: cleanPhoneNumber },
+        update: {
+          customName: customName || undefined,
+          updatedAt: new Date(),
+        },
+        create: {
+          id: cleanPhoneNumber,
+          name: customName || cleanPhoneNumber,
+          customName: customName || null,
+          lastActive: new Date(),
+        },
+        select: {
+          id: true,
+          name: true,
+          customName: true,
+          whatsappName: true,
+          lastActive: true,
+        },
+      });
 
-      const userData = data[0];
       results.success.push({
         phoneNumber,
         customName,
         user: {
           id: userData.id,
-          name: userData.custom_name || userData.whatsapp_name || userData.name || userData.id,
-          custom_name: userData.custom_name,
-          whatsapp_name: userData.whatsapp_name,
-          last_active: userData.last_active,
+          name:
+            userData.customName ||
+            userData.whatsappName ||
+            userData.name ||
+            userData.id,
+          custom_name: userData.customName,
+          whatsapp_name: userData.whatsappName,
+          last_active: userData.lastActive,
           unread_count: 0,
-          last_message: '',
-          last_message_time: userData.last_active,
-          last_message_type: 'text',
-          last_message_sender: ''
+          last_message: "",
+          last_message_time: userData.lastActive,
+          last_message_type: "text",
+          last_message_sender: "",
         },
-        isNew: userData.is_new
+        isNew,
       });
       results.successCount++;
-
     } catch (error) {
-      console.error('Error processing user:', error);
+      console.error("Error processing user:", error);
       results.failed.push({
         phoneNumber: userInput.phoneNumber,
         customName: userInput.customName,
-        error: error instanceof Error ? error.message : 'Unknown error'
+        error: error instanceof Error ? error.message : "Unknown error",
       });
       results.failedCount++;
     }
   }
 
-  console.log(`Bulk creation completed: ${results.successCount} success, ${results.failedCount} failed`);
+  console.log(
+    `Bulk creation completed: ${results.successCount} success, ${results.failedCount} failed`
+  );
 
   return NextResponse.json({
     success: true,
     results,
-    timestamp: new Date().toISOString()
+    timestamp: new Date().toISOString(),
   });
 }
 
@@ -293,7 +331,7 @@ async function handleBulkUserCreation(
  */
 export async function GET() {
   return NextResponse.json({
-    status: 'Create Chat API',
-    timestamp: new Date().toISOString()
+    status: "Create Chat API",
+    timestamp: new Date().toISOString(),
   });
-} 
+}

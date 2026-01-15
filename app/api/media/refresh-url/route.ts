@@ -1,8 +1,10 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
-import { generatePresignedUrl } from '@/lib/aws-s3';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { generatePresignedUrl } from "@/lib/aws-s3";
 
-export const runtime = 'nodejs';
+export const runtime = "nodejs";
 
 /**
  * POST handler for refreshing S3 pre-signed URLs
@@ -10,13 +12,12 @@ export const runtime = 'nodejs';
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    
+    const session = await getServerSession(authOptions);
+
     // Verify user authentication
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      console.error('Authentication error:', authError);
-      return new NextResponse('Unauthorized', { status: 401 });
+    if (!session?.user) {
+      console.error("Authentication error: No session");
+      return new NextResponse("Unauthorized", { status: 401 });
     }
 
     // Parse request body
@@ -24,46 +25,54 @@ export async function POST(request: NextRequest) {
 
     // Validate required parameters
     if (!messageId) {
-      return new NextResponse('Missing required parameter: messageId', { status: 400 });
+      return new NextResponse("Missing required parameter: messageId", {
+        status: 400,
+      });
     }
 
     // Get the message from database
-    const { data: message, error: messageError } = await supabase
-      .from('messages')
-      .select('*')
-      .eq('id', messageId)
-      .single();
+    const message = await prisma.message.findUnique({
+      where: { id: messageId },
+    });
 
-    if (messageError || !message) {
-      console.error('Message not found:', messageError);
-      return new NextResponse('Message not found', { status: 404 });
+    if (!message) {
+      console.error("Message not found");
+      return new NextResponse("Message not found", { status: 404 });
     }
 
     // Check if user has access to this message
-    if (message.sender_id !== user.id && message.receiver_id !== user.id) {
-      return new NextResponse('Access denied', { status: 403 });
+    if (
+      message.senderId !== session.user.id &&
+      message.receiverId !== session.user.id
+    ) {
+      return new NextResponse("Access denied", { status: 403 });
     }
 
     // Check if message has media data
-    if (!message.media_data) {
-      return new NextResponse('Message has no media data', { status: 400 });
+    if (!message.mediaData) {
+      return new NextResponse("Message has no media data", { status: 400 });
     }
 
     let mediaData;
     try {
-      mediaData = JSON.parse(message.media_data);
+      mediaData =
+        typeof message.mediaData === "string"
+          ? JSON.parse(message.mediaData)
+          : message.mediaData;
     } catch (error) {
-      console.error('Error parsing media data:', error);
-      return new NextResponse('Invalid media data', { status: 400 });
+      console.error("Error parsing media data:", error);
+      return new NextResponse("Invalid media data", { status: 400 });
     }
 
     // Check that media has the required identifiers
     if (!mediaData.id || !mediaData.mime_type) {
-      return new NextResponse('Media data incomplete', { status: 400 });
+      return new NextResponse("Media data incomplete", { status: 400 });
     }
 
     // Determine which identifier was used as the S3 owner when the media was stored
-    const ownerIdForS3 = message.is_sent_by_me ? message.receiver_id : message.sender_id;
+    const ownerIdForS3 = message.isSentByMe
+      ? message.receiverId
+      : message.senderId;
 
     // Generate new pre-signed URL
     const newUrl = await generatePresignedUrl(
@@ -73,8 +82,8 @@ export async function POST(request: NextRequest) {
     );
 
     if (!newUrl) {
-      console.error('Failed to generate new pre-signed URL');
-      return new NextResponse('Failed to generate media URL', { status: 500 });
+      console.error("Failed to generate new pre-signed URL");
+      return new NextResponse("Failed to generate media URL", { status: 500 });
     }
 
     // Update the media_data with new URL
@@ -82,21 +91,16 @@ export async function POST(request: NextRequest) {
       ...mediaData,
       media_url: newUrl,
       s3_uploaded: true,
-      url_refreshed_at: new Date().toISOString()
+      url_refreshed_at: new Date().toISOString(),
     };
 
     // Update the message in database
-    const { error: updateError } = await supabase
-      .from('messages')
-      .update({
-        media_data: JSON.stringify(updatedMediaData)
-      })
-      .eq('id', messageId);
-
-    if (updateError) {
-      console.error('Error updating message with new URL:', updateError);
-      return new NextResponse('Failed to update message', { status: 500 });
-    }
+    await prisma.message.update({
+      where: { id: messageId },
+      data: {
+        mediaData: updatedMediaData,
+      },
+    });
 
     console.log(`Successfully refreshed media URL for message: ${messageId}`);
 
@@ -105,16 +109,15 @@ export async function POST(request: NextRequest) {
       success: true,
       messageId: messageId,
       newUrl: newUrl,
-      refreshedAt: updatedMediaData.url_refreshed_at
+      refreshedAt: updatedMediaData.url_refreshed_at,
     });
-
   } catch (error) {
-    console.error('Error in refresh-url API:', error);
+    console.error("Error in refresh-url API:", error);
     return new NextResponse(
-      JSON.stringify({ 
-        error: 'Internal server error', 
-        message: error instanceof Error ? error.message : 'Unknown error' 
-      }), 
+      JSON.stringify({
+        error: "Internal server error",
+        message: error instanceof Error ? error.message : "Unknown error",
+      }),
       { status: 500 }
     );
   }
@@ -125,7 +128,7 @@ export async function POST(request: NextRequest) {
  */
 export async function GET() {
   return NextResponse.json({
-    status: 'Media URL Refresh API',
-    timestamp: new Date().toISOString()
+    status: "Media URL Refresh API",
+    timestamp: new Date().toISOString(),
   });
-} 
+}

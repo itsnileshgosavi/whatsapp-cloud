@@ -3,6 +3,7 @@ import Script from "next/script";
 import { Geist } from "next/font/google";
 import { ThemeProvider } from "next-themes";
 import "./globals.css";
+import AuthProvider from "@/components/AuthProvider";
 
 const defaultUrl = process.env.VERCEL_URL
   ? `https://${process.env.VERCEL_URL}`
@@ -11,12 +12,23 @@ const defaultUrl = process.env.VERCEL_URL
 export const metadata: Metadata = {
   metadataBase: new URL(defaultUrl),
   title: "WaChat - Enterprise WhatsApp Business Platform",
-  description: "Production-ready WhatsApp Business integration platform built with Next.js 15, Supabase, and WhatsApp Cloud API. Real-time messaging, broadcast groups, template management, and more.",
-  keywords: ["WhatsApp", "Business", "Messaging", "Next.js", "Supabase", "Real-time", "Broadcast", "Templates"],
+  description:
+    "Production-ready WhatsApp Business integration platform built with Next.js 15, Supabase, and WhatsApp Cloud API. Real-time messaging, broadcast groups, template management, and more.",
+  keywords: [
+    "WhatsApp",
+    "Business",
+    "Messaging",
+    "Next.js",
+    "Supabase",
+    "Real-time",
+    "Broadcast",
+    "Templates",
+  ],
   authors: [{ name: "WaChat" }],
   openGraph: {
     title: "WaChat - Enterprise WhatsApp Business Platform",
-    description: "Production-ready WhatsApp Business integration platform with real-time messaging, broadcast groups, and template management.",
+    description:
+      "Production-ready WhatsApp Business integration platform with real-time messaging, broadcast groups, and template management.",
     type: "website",
   },
 };
@@ -49,14 +61,16 @@ export default function RootLayout({
             gtag('config', 'G-S3QJ35851Y');
           `}
         </Script>
-        <ThemeProvider
-          attribute="class"
-          defaultTheme="system"
-          enableSystem
-          disableTransitionOnChange
-        >
-          {children}
-        </ThemeProvider>
+        <AuthProvider>
+          <ThemeProvider
+            attribute="class"
+            defaultTheme="system"
+            enableSystem
+            disableTransitionOnChange
+          >
+            {children}
+          </ThemeProvider>
+        </AuthProvider>
       </body>
     </html>
   );

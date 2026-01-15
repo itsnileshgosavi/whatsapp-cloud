@@ -1,5 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 
 /**
  * POST handler for marking webhook as verified
@@ -7,64 +9,51 @@ import { createClient } from '@/lib/supabase/server';
  */
 export async function POST(request: NextRequest) {
   try {
-    const supabase = await createClient();
-    
+    const session = await getServerSession(authOptions);
+
     // Verify user authentication
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      console.error('Authentication error:', authError);
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    if (!session?.user) {
+      console.error("Authentication error: No session");
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     // Parse request body
     const body = await request.json();
     const { verified } = body;
 
-    if (typeof verified !== 'boolean') {
+    if (typeof verified !== "boolean") {
       return NextResponse.json(
-        { error: 'Invalid verified value' },
+        { error: "Invalid verified value" },
         { status: 400 }
       );
     }
 
-    console.log(`Setting webhook_verified to ${verified} for user:`, user.id);
+    console.log(
+      `Setting webhook_verified to ${verified} for user:`,
+      session.user.id
+    );
 
     // Update webhook_verified status
-    const { data: settings, error: dbError } = await supabase
-      .from('user_settings')
-      .update({
-        webhook_verified: verified,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', user.id)
-      .select()
-      .single();
+    const settings = await prisma.userSettings.update({
+      where: { id: session.user.id },
+      data: {
+        webhookVerified: verified,
+        updatedAt: new Date(),
+      },
+    });
 
-    if (dbError) {
-      console.error('Database error:', dbError);
-      return NextResponse.json(
-        { error: 'Failed to update webhook status' },
-        { status: 500 }
-      );
-    }
-
-    console.log('Webhook verification status updated successfully');
+    console.log("Webhook verification status updated successfully");
 
     return NextResponse.json({
       success: true,
-      message: 'Webhook verification status updated',
-      webhook_verified: settings.webhook_verified,
+      message: "Webhook verification status updated",
+      webhook_verified: settings.webhookVerified,
     });
-
   } catch (error) {
-    console.error('Error in verify webhook API:', error);
+    console.error("Error in verify webhook API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
 }
-

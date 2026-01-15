@@ -1,5 +1,7 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
 
 /**
  * GET - Get all members of a group
@@ -9,54 +11,67 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await getServerSession(authOptions);
+
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { id: groupId } = await params;
 
-    // Verify group ownership
-    const { data: group } = await supabase
-      .from('chat_groups')
-      .select('id')
-      .eq('id', groupId)
-      .eq('owner_id', user.id)
-      .single();
+    // Verify group ownership or membership
+    // A member of the group should be able to see other members
+    const groupMember = await prisma.groupMember.findFirst({
+      where: {
+        groupId: groupId,
+        userId: session.user.id,
+      },
+    });
 
-    if (!group) {
+    if (!groupMember) {
       return NextResponse.json(
-        { error: 'Group not found or unauthorized' },
+        { error: "Group not found or unauthorized" },
         { status: 404 }
       );
     }
 
     // Get members with details
-    const { data: members, error: membersError } = await supabase
-      .rpc('get_group_members_with_details', { p_group_id: groupId });
+    const members = await prisma.groupMember.findMany({
+      where: {
+        groupId: groupId,
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            customName: true,
+            whatsappName: true,
+            lastActive: true,
+          },
+        },
+      },
+    });
 
-    if (membersError) {
-      console.error('Error fetching members:', membersError);
-      return NextResponse.json(
-        { error: 'Failed to fetch members', details: membersError.message },
-        { status: 500 }
-      );
-    }
+    const formattedMembers = members.map((m) => ({
+      ...m.user,
+      role: m.role,
+      joined_at: m.joinedAt,
+      // Add compat fields if needed by frontend
+      whatsapp_name: m.user.whatsappName,
+      custom_name: m.user.customName,
+      last_active: m.user.lastActive,
+    }));
 
     return NextResponse.json({
       success: true,
-      members: members || [],
+      members: formattedMembers,
     });
-
   } catch (error) {
-    console.error('Error in get members API:', error);
+    console.error("Error in get members API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
@@ -70,14 +85,10 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await getServerSession(authOptions);
+
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { id: groupId } = await params;
@@ -87,55 +98,50 @@ export async function POST(
     // Validate input
     if (!userIds || !Array.isArray(userIds) || userIds.length === 0) {
       return NextResponse.json(
-        { error: 'User IDs array is required' },
+        { error: "User IDs array is required" },
         { status: 400 }
       );
     }
 
-    // Verify group ownership
-    const { data: group } = await supabase
-      .from('chat_groups')
-      .select('id')
-      .eq('id', groupId)
-      .eq('owner_id', user.id)
-      .single();
+    // Verify group ownership (only admins/creators can add members)
+    const group = await prisma.group.findFirst({
+      where: {
+        id: groupId,
+        createdBy: session.user.id,
+      },
+    });
 
     if (!group) {
       return NextResponse.json(
-        { error: 'Group not found or unauthorized' },
+        { error: "Group not found or unauthorized" },
         { status: 404 }
       );
     }
 
-    // Add members (duplicates will be ignored due to unique constraint)
-    const members = userIds.map(userId => ({
-      group_id: groupId,
-      user_id: userId,
-    }));
+    // Add members (duplicates will be ignored due to skipDuplicates)
+    try {
+      const result = await prisma.groupMember.createMany({
+        data: userIds.map((userId: string) => ({
+          groupId: groupId,
+          userId: userId,
+          role: "member",
+        })),
+        skipDuplicates: true,
+      });
 
-    const { data, error: insertError } = await supabase
-      .from('group_members')
-      .insert(members)
-      .select();
-
-    if (insertError) {
-      console.error('Error adding members:', insertError);
-      return NextResponse.json(
-        { error: 'Failed to add members', details: insertError.message },
-        { status: 500 }
-      );
+      return NextResponse.json({
+        success: true,
+        message: `${result.count} member(s) added successfully`,
+        added: result.count,
+      });
+    } catch (error) {
+      console.error("Error adding members:", error);
+      throw error;
     }
-
-    return NextResponse.json({
-      success: true,
-      message: `${data?.length || 0} member(s) added successfully`,
-      added: data?.length || 0,
-    });
-
   } catch (error) {
-    console.error('Error in add members API:', error);
+    console.error("Error in add members API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
@@ -149,68 +155,55 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await getServerSession(authOptions);
+
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { id: groupId } = await params;
     const { searchParams } = new URL(request.url);
-    const userId = searchParams.get('userId');
+    const userId = searchParams.get("userId");
 
     if (!userId) {
       return NextResponse.json(
-        { error: 'User ID is required' },
+        { error: "User ID is required" },
         { status: 400 }
       );
     }
 
-    // Verify group ownership
-    const { data: group } = await supabase
-      .from('chat_groups')
-      .select('id')
-      .eq('id', groupId)
-      .eq('owner_id', user.id)
-      .single();
+    // Verify group ownership (only admins/creators can remove members)
+    const group = await prisma.group.findFirst({
+      where: {
+        id: groupId,
+        createdBy: session.user.id,
+      },
+    });
 
     if (!group) {
       return NextResponse.json(
-        { error: 'Group not found or unauthorized' },
+        { error: "Group not found or unauthorized" },
         { status: 404 }
       );
     }
 
     // Remove member
-    const { error: deleteError } = await supabase
-      .from('group_members')
-      .delete()
-      .eq('group_id', groupId)
-      .eq('user_id', userId);
-
-    if (deleteError) {
-      console.error('Error removing member:', deleteError);
-      return NextResponse.json(
-        { error: 'Failed to remove member', details: deleteError.message },
-        { status: 500 }
-      );
-    }
+    await prisma.groupMember.deleteMany({
+      where: {
+        groupId: groupId,
+        userId: userId,
+      },
+    });
 
     return NextResponse.json({
       success: true,
-      message: 'Member removed successfully',
+      message: "Member removed successfully",
     });
-
   } catch (error) {
-    console.error('Error in remove member API:', error);
+    console.error("Error in remove member API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
 }
-

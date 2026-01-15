@@ -1,5 +1,8 @@
-import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@/lib/supabase/server';
+import { NextRequest, NextResponse } from "next/server";
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/lib/auth";
+import { prisma } from "@/lib/prisma";
+import { Prisma } from "@prisma/client";
 
 /**
  * POST - Broadcast a message to all group members
@@ -10,81 +13,83 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const supabase = await createClient();
-    
-    const { data: { user }, error: authError } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: 401 }
-      );
+    const session = await getServerSession(authOptions);
+
+    // Verify user authentication
+    if (!session?.user) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
     const { id: groupId } = await params;
     const body = await request.json();
-    const { message, templateName = null, templateData = null, variables = null } = body;
+    const {
+      message,
+      templateName = null,
+      templateData = null,
+      variables = null,
+    } = body;
 
     // Validate input
     if (!message && !templateName) {
       return NextResponse.json(
-        { error: 'Message or template name is required' },
+        { error: "Message or template name is required" },
         { status: 400 }
       );
     }
 
-    // Verify group ownership and get group details
-    const { data: group, error: groupError } = await supabase
-      .from('chat_groups')
-      .select('id, name, owner_id')
-      .eq('id', groupId)
-      .eq('owner_id', user.id)
-      .single();
+    // Verify group ownership
+    const group = await prisma.group.findFirst({
+      where: {
+        id: groupId,
+        createdBy: session.user.id,
+      },
+    });
 
-    if (groupError || !group) {
+    if (!group) {
       return NextResponse.json(
-        { error: 'Group not found or unauthorized' },
+        { error: "Group not found or unauthorized" },
         { status: 404 }
       );
     }
 
     // Get all group members
-    const { data: members, error: membersError } = await supabase
-      .from('group_members')
-      .select('user_id')
-      .eq('group_id', groupId);
-
-    if (membersError) {
-      console.error('Error fetching members:', membersError);
-      return NextResponse.json(
-        { error: 'Failed to fetch group members', details: membersError.message },
-        { status: 500 }
-      );
-    }
+    const members = await prisma.groupMember.findMany({
+      where: {
+        groupId: groupId,
+      },
+      select: {
+        userId: true,
+      },
+    });
 
     if (!members || members.length === 0) {
       return NextResponse.json(
-        { error: 'Group has no members' },
+        { error: "Group has no members" },
         { status: 400 }
       );
     }
 
     // Get user settings for WhatsApp credentials
-    const { data: settings } = await supabase
-      .from('user_settings')
-      .select('access_token, phone_number_id, api_version')
-      .eq('id', user.id)
-      .single();
+    const settings = await prisma.userSettings.findUnique({
+      where: { id: session.user.id },
+      select: {
+        accessToken: true,
+        phoneNumberId: true,
+        apiVersion: true,
+        accessTokenAdded: true,
+      },
+    });
 
-    if (!settings || !settings.access_token || !settings.phone_number_id) {
+    if (!settings || !settings.accessToken || !settings.phoneNumberId) {
       return NextResponse.json(
-        { error: 'WhatsApp credentials not configured' },
+        { error: "WhatsApp credentials not configured" },
         { status: 400 }
       );
     }
 
-    const accessToken = settings.access_token;
-    const phoneNumberId = settings.phone_number_id;
-    const apiVersion = settings.api_version || 'v23.0';
+    const accessToken = settings.accessToken;
+    const phoneNumberId = settings.phoneNumberId;
+    const apiVersion = settings.apiVersion || "v23.0";
     const whatsappApiUrl = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
 
     const results = {
@@ -94,12 +99,15 @@ export async function POST(
     };
 
     const timestamp = new Date().toISOString();
-    
+
     // Helper function to replace variables in text
-    const replaceVariables = (text: string, componentVariables: Record<string, string>) => {
+    const replaceVariables = (
+      text: string,
+      componentVariables: Record<string, string>
+    ) => {
       let result = text;
       Object.entries(componentVariables).forEach(([key, value]) => {
-        result = result.replace(new RegExp(`\\{\\{${key}\\}\\}`, 'g'), value);
+        result = result.replace(new RegExp(`\\{\\{${key}\\}\\}`, "g"), value);
       });
       return result;
     };
@@ -107,7 +115,9 @@ export async function POST(
     // Send message to each member individually
     for (const member of members) {
       try {
-        const cleanPhoneNumber = member.user_id.replace(/\s+/g, '').replace(/[^\d]/g, '');
+        const cleanPhoneNumber = member.userId
+          .replace(/\s+/g, "")
+          .replace(/[^\d]/g, "");
         let whatsappResponse;
         let messageContent = message;
         let messageMediaData = null;
@@ -120,45 +130,53 @@ export async function POST(
           if (variables?.header && Object.keys(variables.header).length > 0) {
             const headerParams = Object.keys(variables.header)
               .sort((a, b) => parseInt(a) - parseInt(b))
-              .map(key => ({ type: 'text', text: variables.header[key] }));
-            templateComponents.push({ type: 'header', parameters: headerParams });
+              .map((key) => ({ type: "text", text: variables.header[key] }));
+            templateComponents.push({
+              type: "header",
+              parameters: headerParams,
+            });
           }
 
           // Add body parameters
           if (variables?.body && Object.keys(variables.body).length > 0) {
             const bodyParams = Object.keys(variables.body)
               .sort((a, b) => parseInt(a) - parseInt(b))
-              .map(key => ({ type: 'text', text: variables.body[key] }));
-            templateComponents.push({ type: 'body', parameters: bodyParams });
+              .map((key) => ({ type: "text", text: variables.body[key] }));
+            templateComponents.push({ type: "body", parameters: bodyParams });
           }
 
           // Add footer parameters
           if (variables?.footer && Object.keys(variables.footer).length > 0) {
             const footerParams = Object.keys(variables.footer)
               .sort((a, b) => parseInt(a) - parseInt(b))
-              .map(key => ({ type: 'text', text: variables.footer[key] }));
-            templateComponents.push({ type: 'footer', parameters: footerParams });
+              .map((key) => ({ type: "text", text: variables.footer[key] }));
+            templateComponents.push({
+              type: "footer",
+              parameters: footerParams,
+            });
           }
 
           // Send template message via WhatsApp API
           const templateMessage = {
-            messaging_product: 'whatsapp',
+            messaging_product: "whatsapp",
             to: cleanPhoneNumber,
-            type: 'template',
+            type: "template",
             template: {
               name: templateName,
               language: {
-                code: templateData.language || 'en'
+                code: templateData.language || "en",
               },
-              ...(templateComponents.length > 0 && { components: templateComponents })
-            }
+              ...(templateComponents.length > 0 && {
+                components: templateComponents,
+              }),
+            },
           };
 
           whatsappResponse = await fetch(whatsappApiUrl, {
-            method: 'POST',
+            method: "POST",
             headers: {
-              'Authorization': `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
             },
             body: JSON.stringify(templateMessage),
           });
@@ -169,62 +187,83 @@ export async function POST(
             text?: string;
             media_url?: string | null;
           }
-          
+
           interface ProcessedButton {
             type: string;
             text: string;
             url?: string;
             phone_number?: string;
           }
-          
+
           const processedComponents = {
             header: null as ProcessedComponent | null,
             body: null as ProcessedComponent | null,
             footer: null as ProcessedComponent | null,
-            buttons: [] as ProcessedButton[]
+            buttons: [] as ProcessedButton[],
           };
 
-          templateData.components?.forEach((component: { type: string; format?: string; text?: string; buttons?: ProcessedButton[] }) => {
-            switch (component.type) {
-              case 'HEADER':
-                processedComponents.header = {
-                  format: component.format || 'TEXT',
-                  text: component.text && variables?.header ? replaceVariables(component.text, variables.header) : component.text,
-                  media_url: null
-                };
-                break;
-              case 'BODY':
-                processedComponents.body = {
-                  text: component.text && variables?.body ? replaceVariables(component.text, variables.body) : component.text
-                };
-                break;
-              case 'FOOTER':
-                processedComponents.footer = {
-                  text: component.text && variables?.footer ? replaceVariables(component.text, variables.footer) : component.text
-                };
-                break;
-              case 'BUTTONS':
-                if (component.buttons) {
-                  processedComponents.buttons = component.buttons.map((button) => ({
-                    type: button.type,
-                    text: button.text,
-                    url: button.url,
-                    phone_number: button.phone_number
-                  }));
-                }
-                break;
+          templateData.components?.forEach(
+            (component: {
+              type: string;
+              format?: string;
+              text?: string;
+              buttons?: ProcessedButton[];
+            }) => {
+              switch (component.type) {
+                case "HEADER":
+                  processedComponents.header = {
+                    format: component.format || "TEXT",
+                    text:
+                      component.text && variables?.header
+                        ? replaceVariables(component.text, variables.header)
+                        : component.text,
+                    media_url: null,
+                  };
+                  break;
+                case "BODY":
+                  processedComponents.body = {
+                    text:
+                      component.text && variables?.body
+                        ? replaceVariables(component.text, variables.body)
+                        : component.text,
+                  };
+                  break;
+                case "FOOTER":
+                  processedComponents.footer = {
+                    text:
+                      component.text && variables?.footer
+                        ? replaceVariables(component.text, variables.footer)
+                        : component.text,
+                  };
+                  break;
+                case "BUTTONS":
+                  if (component.buttons) {
+                    processedComponents.buttons = component.buttons.map(
+                      (button) => ({
+                        type: button.type,
+                        text: button.text,
+                        url: button.url,
+                        phone_number: button.phone_number,
+                      })
+                    );
+                  }
+                  break;
+              }
             }
-          });
+          );
 
           // Generate display content from body with variables replaced
-          const bodyComponent = templateData.components?.find((c: { type: string }) => c.type === 'BODY');
-          messageContent = bodyComponent?.text && variables?.body 
-            ? replaceVariables(bodyComponent.text, variables.body)
-            : (message || `Template: ${templateName}`);
+          const bodyComponent = templateData.components?.find(
+            (c: { type: string }) => c.type === "BODY"
+          );
+          messageContent =
+            bodyComponent?.text && variables?.body
+              ? replaceVariables(bodyComponent.text, variables.body)
+              : message || `Template: ${templateName}`;
 
           // Store template info in media_data for display
           messageMediaData = JSON.stringify({
-            type: 'template',
+            type: "template",
             template_name: templateName,
             template_id: templateData.id,
             language: templateData.language,
@@ -234,31 +273,31 @@ export async function POST(
             body: processedComponents.body,
             footer: processedComponents.footer,
             buttons: processedComponents.buttons,
-            broadcast_group_id: groupId // Mark as broadcast message
+            broadcast_group_id: groupId, // Mark as broadcast message
           });
         } else {
           // Send text message via WhatsApp API
           const textMessage = {
-            messaging_product: 'whatsapp',
+            messaging_product: "whatsapp",
             to: cleanPhoneNumber,
-            type: 'text',
+            type: "text",
             text: {
-              body: message
-            }
+              body: message,
+            },
           };
 
           whatsappResponse = await fetch(whatsappApiUrl, {
-            method: 'POST',
+            method: "POST",
             headers: {
-              'Authorization': `Bearer ${accessToken}`,
-              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
             },
             body: JSON.stringify(textMessage),
           });
-          
+
           // Mark text message as broadcast
           messageMediaData = JSON.stringify({
-            broadcast_group_id: groupId
+            broadcast_group_id: groupId,
           });
         }
 
@@ -268,39 +307,50 @@ export async function POST(
           results.success++;
 
           // Store the broadcast message in the database for this recipient
-          const messageId = responseData.messages?.[0]?.id || `broadcast_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-          
-          const messageObject = {
-            id: messageId,
-            sender_id: cleanPhoneNumber, // The recipient's phone number
-            receiver_id: user.id, // The broadcaster (current user)
-            content: messageContent,
-            timestamp: timestamp,
-            is_sent_by_me: true, // Sent by the current user
-            is_read: true, // Outgoing messages are already "read"
-            message_type: templateName ? 'template' : 'text',
-            media_data: messageMediaData
-          };
+          // Store the broadcast message in the database for this recipient
+          const messageId =
+            responseData.messages?.[0]?.id ||
+            `broadcast_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
-          // Store in database
-          const { error: dbError } = await supabase
-            .from('messages')
-            .insert([messageObject]);
-
-          if (dbError) {
-            console.error(`Error storing broadcast message for ${member.user_id}:`, dbError);
-          } else {
-            console.log(`Broadcast message stored for ${member.user_id}`);
+          try {
+            await prisma.message.create({
+              data: {
+                id: messageId,
+                senderId: cleanPhoneNumber, // The recipient's phone number
+                receiverId: session.user.id, // The broadcaster (current user)
+                content: messageContent,
+                timestamp: new Date(timestamp),
+                isSentByMe: true, // Sent by the current user
+                isRead: true, // Outgoing messages are already "read"
+                messageType: templateName ? "template" : "text",
+                mediaData: messageMediaData
+                  ? JSON.parse(messageMediaData)
+                  : Prisma.JsonNull,
+              },
+            });
+            console.log(`Broadcast message stored for ${member.userId}`);
+          } catch (dbError) {
+            console.error(
+              `Error storing broadcast message for ${member.userId}:`,
+              dbError
+            );
           }
         } else {
           results.failed++;
-          results.errors.push(`${member.user_id}: ${responseData.error?.message || 'Unknown error'}`);
-          console.error(`WhatsApp API error for ${member.user_id}:`, responseData);
+          results.errors.push(
+            `${member.userId}: ${responseData.error?.message || "Unknown error"}`
+          );
+          console.error(
+            `WhatsApp API error for ${member.userId}:`,
+            responseData
+          );
         }
       } catch (error) {
         results.failed++;
-        results.errors.push(`${member.user_id}: ${error instanceof Error ? error.message : 'Unknown error'}`);
-        console.error(`Error sending to ${member.user_id}:`, error);
+        results.errors.push(
+          `${member.userId}: ${error instanceof Error ? error.message : "Unknown error"}`
+        );
+        console.error(`Error sending to ${member.userId}:`, error);
       }
     }
 
@@ -314,13 +364,11 @@ export async function POST(
         errors: results.errors.length > 0 ? results.errors : undefined,
       },
     });
-
   } catch (error) {
-    console.error('Error in broadcast API:', error);
+    console.error("Error in broadcast API:", error);
     return NextResponse.json(
-      { error: 'Internal server error' },
+      { error: "Internal server error" },
       { status: 500 }
     );
   }
 }
-

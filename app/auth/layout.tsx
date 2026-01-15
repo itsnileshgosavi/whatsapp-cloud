@@ -1,4 +1,4 @@
-import { createClient } from "@/lib/supabase/server";
+import { auth } from "@/lib/auth-utils";
 import { redirect } from "next/navigation";
 
 export default async function AuthLayout({
@@ -6,19 +6,12 @@ export default async function AuthLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const supabase = await createClient();
-  
-  // Check if user is already authenticated
-  const { data: { user }, error } = await supabase.auth.getUser();
-  
+  const session = await auth();
+
   // If user is authenticated, redirect to protected page
-  if (!error && user) {
+  if (session) {
     redirect("/protected");
   }
 
-  return (
-    <div className="min-h-screen bg-background">
-      {children}
-    </div>
-  );
-} 
+  return <div className="min-h-screen bg-background">{children}</div>;
+}
